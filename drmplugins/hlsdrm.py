@@ -29,7 +29,7 @@ def _ffmpeg_input_thread_queue(ffmpeg) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
 
-__version__ = "1.7.8"
+__version__ = "1.7.9"
 
 '''
 HLSDRM plugin for Dispatchwrapparr & Streamlink

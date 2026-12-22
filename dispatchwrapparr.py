@@ -30,7 +30,7 @@ from streamlink.stream.http import HTTPStream
 from streamlink.stream.stream import Stream
 from streamlink.options import Options
 
-__version__ = "1.7.8"
+__version__ = "1.7.9"
 
 def parse_args():
     # Initial wrapper arguments
