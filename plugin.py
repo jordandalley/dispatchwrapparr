@@ -1,12 +1,15 @@
+import logging
 import os
 import shutil
-import stat
 import subprocess
 import re
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 from core.models import StreamProfile
 from apps.plugins.models import PluginConfig
+
+logger = logging.getLogger(__name__)
 
 class Plugin:
     name = "Dispatchwrapparr"
@@ -50,19 +53,10 @@ class Plugin:
             self.context = None
             self.settings = {}
 
-        if os.path.isfile(self.dw_dst) is False:
-            # on load, check if the file exists. If not, invoke installation
-            self.install()
-        else:
-            self.local_version, self.local_version_error = self.check_local_version()
-            self.packaged_version = self.version
-
-            local_v = self.parse_version(self.local_version)
-            package_v = self.parse_version(self.packaged_version)
-
-            if local_v is not None and package_v is not None and package_v > local_v:
-                # packaged version is newer than local version, invoke installation to update
-                self.install()
+        # Raising here would stop Dispatcharr loading the plugin, so failures are shown in the settings form instead
+        self.install_error = None
+        if self.needs_install():
+            self.try_install()
 
         # Dispatchwrapparr fields for profile creation
         self.fields = [
@@ -119,6 +113,13 @@ class Plugin:
                 "description": "Please click the 'Docs' link in the plugin description for more advanced options. New profiles added via this plugin will only become available after refreshing Dispatcharr from your browser!"
             }
         ]
+        if self.install_error:
+            self.fields.insert(0, {
+                "id": "install_error",
+                "label": "Installation failed",
+                "type": "info",
+                "description": self.install_error,
+            })
         confirm_profile = {
             "required": True,
             "title": "Create stream profile?",
@@ -159,19 +160,50 @@ class Plugin:
         else:
             return None, None
 
+    def needs_install(self):
+        """True if any installed file is missing, or the packaged version is newer"""
+        if not all(os.path.isfile(f) for f in (self.dw_dst, self.dashdrm_dst, self.hlsdrm_dst)):
+            return True
+        self.local_version, self.local_version_error = self.check_local_version()
+        local_v = self.parse_version(self.local_version)
+        package_v = self.parse_version(self.version)
+        return local_v is not None and package_v is not None and package_v > local_v
+
+    def try_install(self):
+        """Runs install(), recording any failure in self.install_error. Returns True on success"""
+        try:
+            self.install()
+        except OSError as e:
+            self.install_error = (
+                f"Could not install files to {self.dw_path}: {e}. "
+                f"Check that the user running Dispatcharr (uid {os.geteuid()}) owns {self.dw_path} "
+                "and can write to it, then reload the plugin."
+            )
+            logger.exception("Dispatchwrapparr: %s", self.install_error)
+            return False
+        self.install_error = None
+        return True
+
+    @staticmethod
+    def install_file(src, dst, mode):
+        # Replacing via a temp file works even if dst is owned by another user, where copy2/chmod raise EPERM
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".dw-")
+        os.close(fd)
+        try:
+            shutil.copyfile(src, tmp)
+            os.chmod(tmp, mode)
+            os.replace(tmp, dst)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+
     # Handles installation and updates
     def install(self):
-        # Make dispatchwrapparr directory
-        os.makedirs(self.dw_path, exist_ok=True)
-        # Make drm plugin directory
-        os.makedirs(self.drm_plugin_path, exist_ok=True)  
-        # copy self.install_source from source to destination
-        shutil.copy2(self.dw_src, self.dw_dst)
-        shutil.copy2(self.dashdrm_src, self.dashdrm_dst)
-        shutil.copy2(self.hlsdrm_src, self.hlsdrm_dst)
-        # set dispatchwrapparr.py executable
-        st = os.stat(self.dw_dst)
-        os.chmod(self.dw_dst, st.st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        os.makedirs(self.drm_plugin_path, exist_ok=True)
+        self.install_file(self.dashdrm_src, self.dashdrm_dst, 0o644)
+        self.install_file(self.hlsdrm_src, self.hlsdrm_dst, 0o644)
+        # Last, as its version is what marks an update as complete
+        self.install_file(self.dw_src, self.dw_dst, 0o755)
     
     # Check if URL is valid
     def is_valid_url(self, url: str) -> bool:
@@ -196,6 +228,9 @@ class Plugin:
         return True
     
     def generate_profile(self):
+        # Retry first, as permissions may have been fixed since the plugin loaded
+        if self.install_error and not self.try_install():
+            return {"status": "error", "message": self.install_error}
         if (self.settings.get("profile_name") or None) is None:
             return {"status": "error", "message": "Please specify a profile name!"}
         path = os.path.dirname(self.dw_dst)
