@@ -165,8 +165,6 @@ class FFMPEGMuxerDRM(FFMPEGMuxer):
             cmd = old_cmd.pop(0)
             if cmd == "-i":
                 _ = old_cmd.pop(0)
-                # increase thread queue
-                self._cmd.extend(['-thread_queue_size', '5120'])
                 # generate presentation timestamps from dts
                 self._cmd.extend(['-fflags', '+genpts'])
                 
