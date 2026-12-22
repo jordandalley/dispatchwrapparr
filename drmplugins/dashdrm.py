@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 import base64
 import logging
+import functools
+import subprocess
 import itertools
 import datetime
 
@@ -19,7 +21,20 @@ from requests.adapters import HTTPAdapter
 
 log = logging.getLogger(__name__)
 
-__version__ = "1.7.8"
+
+@functools.lru_cache(maxsize=None)
+def _ffmpeg_input_thread_queue(ffmpeg) -> bool:
+    """FFmpeg 9.1+ rejects -thread_queue_size as an input option; probe once per binary."""
+    try:
+        return subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-thread_queue_size", "8",
+             "-f", "lavfi", "-i", "anullsrc", "-t", "0", "-f", "null", "-"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+__version__ = "1.7.9"
 
 '''
 DASHDRM plugin for Dispatchwrapparr & Streamlink
@@ -240,8 +255,9 @@ class FFMPEGMuxerDRM(FFMPEGMuxer):
             cmd = old_cmd.pop(0)
             if cmd == "-i":
                 _ = old_cmd.pop(0)
-                # increase thread queue
-                self._cmd.extend(['-thread_queue_size', '5120'])
+                # increase thread queue (not supported as an input option on FFmpeg 9.1+)
+                if _ffmpeg_input_thread_queue(self._cmd[0]):
+                    self._cmd.extend(['-thread_queue_size', '5120'])
                 # generate presentation timestamps from dts
                 self._cmd.extend(['-fflags', '+genpts'])
                 
